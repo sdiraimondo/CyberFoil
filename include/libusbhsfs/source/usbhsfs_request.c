@@ -1,7 +1,7 @@
 /*
  * usbhsfs_request.c
  *
- * Copyright (c) 2020-2023, DarkMatterCore <pabloacurielz@gmail.com>.
+ * Copyright (c) 2020-2025, DarkMatterCore <pabloacurielz@gmail.com>.
  *
  * This file is part of libusbhsfs (https://github.com/DarkMatterCore/libusbhsfs).
  */
@@ -9,9 +9,13 @@
 #include "usbhsfs_utils.h"
 #include "usbhsfs_request.h"
 
+/* Function prototypes. */
+
+static Result __usbHsEpSubmitRequest(UsbHsClientEpSession *usb_ep_session, void *buf, u32 size, u32 timeout_ms, u32 *xfer_size);
+
 void *usbHsFsRequestAllocateXferBuffer(void)
 {
-    return memalign(USB_XFER_BUF_ALIGNMENT, USB_XFER_BUF_SIZE);
+    return usbHsFsUtilsAlignedAlloc(USB_XFER_BUF_ALIGNMENT, USB_XFER_BUF_SIZE);
 }
 
 /* Reference: https://www.usb.org/sites/default/files/usbmassbulk_10.pdf (page 7). */
@@ -32,7 +36,7 @@ Result usbHsFsRequestGetMaxLogicalUnits(UsbHsClientIfSession *usb_if_session, u8
     if_num = usb_if_session->inf.inf.interface_desc.bInterfaceNumber;
 
     /* Allocate memory for the control transfer. */
-    max_lun = memalign(USB_XFER_BUF_ALIGNMENT, len);
+    max_lun = usbHsFsUtilsAlignedAlloc(USB_XFER_BUF_ALIGNMENT, len);
     if (!max_lun)
     {
         USBHSFS_LOG_MSG("Failed to allocate memory! (interface %d).", usb_if_session->ID);
@@ -44,7 +48,7 @@ Result usbHsFsRequestGetMaxLogicalUnits(UsbHsClientIfSession *usb_if_session, u8
     rc = usbHsIfCtrlXfer(usb_if_session, USB_ENDPOINT_IN | USB_REQUEST_TYPE_CLASS | USB_RECIPIENT_INTERFACE, USB_REQUEST_BOT_GET_MAX_LUN, 0, if_num, len, max_lun, &xfer_size);
     if (R_FAILED(rc))
     {
-        USBHSFS_LOG_MSG("usbHsIfCtrlXfer failed! (0x%08X) (interface %d).", rc, usb_if_session->ID);
+        USBHSFS_LOG_MSG("usbHsIfCtrlXfer failed! (0x%X) (interface %d).", rc, usb_if_session->ID);
         goto end;
     }
 
@@ -56,6 +60,7 @@ Result usbHsFsRequestGetMaxLogicalUnits(UsbHsClientIfSession *usb_if_session, u8
         goto end;
     }
 
+    /* Update output. */
     *out = (*max_lun + 1);
     if (*out > UMS_MAX_LUN) *out = 1;
 
@@ -83,7 +88,7 @@ Result usbHsFsRequestMassStorageReset(UsbHsClientIfSession *usb_if_session)
 
     /* Perform control transfer. */
     rc = usbHsIfCtrlXfer(usb_if_session, USB_ENDPOINT_OUT | USB_REQUEST_TYPE_CLASS | USB_RECIPIENT_INTERFACE, USB_REQUEST_BOT_RESET, 0, if_num, 0, NULL, &xfer_size);
-    if (R_FAILED(rc)) USBHSFS_LOG_MSG("usbHsIfCtrlXfer failed! (0x%08X) (interface %d).", rc, usb_if_session->ID);
+    if (R_FAILED(rc)) USBHSFS_LOG_MSG("usbHsIfCtrlXfer failed! (0x%X) (interface %d).", rc, usb_if_session->ID);
 
 end:
     return rc;
@@ -108,7 +113,7 @@ Result usbHsFsRequestGetConfigurationDescriptor(UsbHsClientIfSession *usb_if_ses
     }
 
     /* Allocate memory for the minimal configuration descriptor. */
-    config_desc = memalign(USB_XFER_BUF_ALIGNMENT, len);
+    config_desc = usbHsFsUtilsAlignedAlloc(USB_XFER_BUF_ALIGNMENT, len);
     if (!config_desc)
     {
         USBHSFS_LOG_MSG("Failed to allocate 0x%X bytes for the minimal configuration descriptor! (interface %d, index %u).", len, usb_if_session->ID, idx);
@@ -120,7 +125,7 @@ Result usbHsFsRequestGetConfigurationDescriptor(UsbHsClientIfSession *usb_if_ses
     rc = usbHsIfCtrlXfer(usb_if_session, USB_ENDPOINT_IN | USB_REQUEST_TYPE_STANDARD | USB_RECIPIENT_DEVICE, USB_REQUEST_GET_DESCRIPTOR, desc, 0, len, config_desc, &xfer_size);
     if (R_FAILED(rc))
     {
-        USBHSFS_LOG_MSG("usbHsIfCtrlXfer failed! (0x%08X) (minimal) (interface %d, index %u).", rc, usb_if_session->ID, idx);
+        USBHSFS_LOG_MSG("usbHsIfCtrlXfer failed! (0x%X) (minimal) (interface %d, index %u).", rc, usb_if_session->ID, idx);
         goto end;
     }
 
@@ -144,7 +149,7 @@ Result usbHsFsRequestGetConfigurationDescriptor(UsbHsClientIfSession *usb_if_ses
 
     /* Allocate memory for the full configuration descriptor. */
     /* An extra byte is allocated for parsing purposes. It won't be reflected in the returned size. */
-    buf = memalign(USB_XFER_BUF_ALIGNMENT, config_desc->wTotalLength + 1);
+    buf = usbHsFsUtilsAlignedAlloc(USB_XFER_BUF_ALIGNMENT, config_desc->wTotalLength + 1);
     if (!buf)
     {
         USBHSFS_LOG_MSG("Failed to allocate 0x%X bytes for the full configuration descriptor! (interface %d, index %u).", config_desc->wTotalLength + 1, usb_if_session->ID, idx);
@@ -156,7 +161,7 @@ Result usbHsFsRequestGetConfigurationDescriptor(UsbHsClientIfSession *usb_if_ses
     rc = usbHsIfCtrlXfer(usb_if_session, USB_ENDPOINT_IN | USB_REQUEST_TYPE_STANDARD | USB_RECIPIENT_DEVICE, USB_REQUEST_GET_DESCRIPTOR, desc, 0, config_desc->wTotalLength, buf, &xfer_size);
     if (R_FAILED(rc))
     {
-        USBHSFS_LOG_MSG("usbHsIfCtrlXfer failed! (0x%08X) (full) (interface %d, index %u).", rc, usb_if_session->ID, idx);
+        USBHSFS_LOG_MSG("usbHsIfCtrlXfer failed! (0x%X) (full) (interface %d, index %u).", rc, usb_if_session->ID, idx);
         goto end;
     }
 
@@ -209,8 +214,8 @@ Result usbHsFsRequestGetStringDescriptor(UsbHsClientIfSession *usb_if_session, u
         goto end;
     }
 
-    /* Allocate memory for the minimal configuration descriptor. */
-    string_desc = memalign(USB_XFER_BUF_ALIGNMENT, len);
+    /* Allocate memory for the string descriptor. */
+    string_desc = usbHsFsUtilsAlignedAlloc(USB_XFER_BUF_ALIGNMENT, len);
     if (!string_desc)
     {
         USBHSFS_LOG_MSG("Failed to allocate 0x%X bytes for the string descriptor! (interface %d, language ID 0x%04X, index 0x%02X).", len, usb_if_session->ID, lang_id, idx);
@@ -222,7 +227,7 @@ Result usbHsFsRequestGetStringDescriptor(UsbHsClientIfSession *usb_if_session, u
     rc = usbHsIfCtrlXfer(usb_if_session, USB_ENDPOINT_IN | USB_REQUEST_TYPE_STANDARD | USB_RECIPIENT_DEVICE, USB_REQUEST_GET_DESCRIPTOR, desc, lang_id, len, string_desc, &xfer_size);
     if (R_FAILED(rc))
     {
-        USBHSFS_LOG_MSG("usbHsIfCtrlXfer failed! (0x%08X) (interface %d, language ID 0x%04X, index 0x%02X).", rc, usb_if_session->ID, lang_id, idx);
+        USBHSFS_LOG_MSG("usbHsIfCtrlXfer failed! (0x%X) (interface %d, language ID 0x%04X, index 0x%02X).", rc, usb_if_session->ID, lang_id, idx);
         goto end;
     }
 
@@ -285,7 +290,7 @@ Result usbHsFsRequestGetEndpointStatus(UsbHsClientIfSession *usb_if_session, Usb
     ep_addr = usb_ep_session->desc.bEndpointAddress;
 
     /* Allocate memory for the control transfer. */
-    status = memalign(USB_XFER_BUF_ALIGNMENT, len);
+    status = usbHsFsUtilsAlignedAlloc(USB_XFER_BUF_ALIGNMENT, len);
     if (!status)
     {
         USBHSFS_LOG_MSG("Failed to allocate memory! (interface %d, endpoint 0x%02X).", usb_if_session->ID, ep_addr);
@@ -297,7 +302,7 @@ Result usbHsFsRequestGetEndpointStatus(UsbHsClientIfSession *usb_if_session, Usb
     rc = usbHsIfCtrlXfer(usb_if_session, USB_ENDPOINT_IN | USB_REQUEST_TYPE_STANDARD | USB_RECIPIENT_ENDPOINT, USB_REQUEST_GET_STATUS, 0, ep_addr, len, status, &xfer_size);
     if (R_FAILED(rc))
     {
-        USBHSFS_LOG_MSG("usbHsIfCtrlXfer failed! (0x%08X) (interface %d, endpoint 0x%02X).", rc, usb_if_session->ID, ep_addr);
+        USBHSFS_LOG_MSG("usbHsIfCtrlXfer failed! (0x%X) (interface %d, endpoint 0x%02X).", rc, usb_if_session->ID, ep_addr);
         goto end;
     }
 
@@ -309,6 +314,7 @@ Result usbHsFsRequestGetEndpointStatus(UsbHsClientIfSession *usb_if_session, Usb
         goto end;
     }
 
+    /* Update output. */
     *out = (*status != 0);
 
 end:
@@ -335,7 +341,7 @@ Result usbHsFsRequestClearEndpointHaltFeature(UsbHsClientIfSession *usb_if_sessi
 
     /* Perform control transfer. */
     rc = usbHsIfCtrlXfer(usb_if_session, USB_ENDPOINT_OUT | USB_REQUEST_TYPE_STANDARD | USB_RECIPIENT_ENDPOINT, USB_REQUEST_CLEAR_FEATURE, USB_FEATURE_ENDPOINT_HALT, ep_addr, 0, NULL, &xfer_size);
-    if (R_FAILED(rc)) USBHSFS_LOG_MSG("usbHsIfCtrlXfer failed! (0x%08X) (interface %d, endpoint 0x%02X).", rc, usb_if_session->ID, ep_addr);
+    if (R_FAILED(rc)) USBHSFS_LOG_MSG("usbHsIfCtrlXfer failed! (0x%X) (interface %d, endpoint 0x%02X).", rc, usb_if_session->ID, ep_addr);
 
 end:
     return rc;
@@ -360,7 +366,82 @@ Result usbHsFsRequestSetInterface(UsbHsClientIfSession *usb_if_session)
 
     /* Perform control transfer. */
     rc = usbHsIfCtrlXfer(usb_if_session, USB_ENDPOINT_OUT | USB_REQUEST_TYPE_STANDARD | USB_RECIPIENT_INTERFACE, USB_REQUEST_SET_INTERFACE, if_alt_setting, if_num, 0, NULL, &xfer_size);
-    if (R_FAILED(rc)) USBHSFS_LOG_MSG("usbHsIfCtrlXfer failed! (0x%08X) (interface %d, number %u, alt %u).", rc, usb_if_session->ID, if_num, if_alt_setting);
+    if (R_FAILED(rc)) USBHSFS_LOG_MSG("usbHsIfCtrlXfer failed! (0x%X) (interface %d, number %u, alt %u).", rc, usb_if_session->ID, if_num, if_alt_setting);
+
+end:
+    return rc;
+}
+
+/* Based on usbHsEpPostBuffer() from libnx. */
+Result usbHsFsRequestEndpointDataXfer(UsbHsClientEpSession *usb_ep_session, void *buf, u32 size, u32 *xfer_size)
+{
+    Result rc = 0;
+
+    Event *xfer_event = NULL;
+    u32 xfer_id = 0;
+
+    UsbHsXferReport report = {0};
+    u32 report_count = 0;
+
+    if (!usb_ep_session || !serviceIsActive(&(usb_ep_session->s)) || !buf || !size || !xfer_size)
+    {
+        USBHSFS_LOG_MSG("Invalid parameters!");
+        rc = MAKERESULT(Module_Libnx, LibnxError_BadInput);
+        goto end;
+    }
+
+    *xfer_size = 0;
+
+    /* If we're running under a HOS version below 2.0.0, use __usbHsEpSubmitRequest() instead. */
+    if (hosversionBefore(2,0,0))
+    {
+        rc = __usbHsEpSubmitRequest(usb_ep_session, buf, size, USB_POSTBUFFER_TIMEOUT / 1000000, xfer_size);
+        if (R_FAILED(rc)) USBHSFS_LOG_MSG("__usbHsEpSubmitRequest failed! (0x%X).", rc);
+        goto end;
+    }
+
+    /* Get endpoint transfer event. */
+    xfer_event = usbHsEpGetXferEvent(usb_ep_session);
+
+    /* Perform asynchronous USB data transfer. */
+    rc = usbHsEpPostBufferAsync(usb_ep_session, buf, size, 0, &xfer_id);
+    if (R_FAILED(rc))
+    {
+        USBHSFS_LOG_MSG("usbHsEpPostBufferAsync failed! (0x%X).", rc);
+        goto end;
+    }
+
+    /* Wait until USB data transfer is complete. */
+    /* TODO: find a way to properly cancel an async transfer. If left unhandled, this may trigger a fatal error within the usb sysmodule. */
+    rc = eventWait(xfer_event, USB_POSTBUFFER_TIMEOUT);
+    if (R_SUCCEEDED(rc) || R_VALUE(rc) == KERNELRESULT(TimedOut)) eventClear(xfer_event);
+
+    if (R_FAILED(rc))
+    {
+        USBHSFS_LOG_MSG("eventWait failed! (0%08X).", rc);
+        goto end;
+    }
+
+    /* Retrieve USB transfer report. */
+    rc = usbHsEpGetXferReport(usb_ep_session, &report, 1, &report_count);
+    if (R_FAILED(rc))
+    {
+        USBHSFS_LOG_MSG("usbHsEpGetXferReport failed! (0x%X).", rc);
+        goto end;
+    }
+
+    if (report_count < 1)
+    {
+        USBHSFS_LOG_MSG("usbHsEpGetXferReport returned an invalid report count value! (%u).", report_count);
+        rc = MAKERESULT(Module_Libnx, LibnxError_BadInput);
+        goto end;
+    }
+
+    /* Save transferred data size. */
+    *xfer_size = report.transferredSize;
+
+    /* Update return value. */
+    rc = report.res;
 
 end:
     return rc;
@@ -383,10 +464,10 @@ Result usbHsFsRequestPostBuffer(UsbHsClientIfSession *usb_if_session, UsbHsClien
     u8 ep_addr = usb_ep_session->desc.bEndpointAddress;
 #endif
 
-    rc = usbHsEpPostBuffer(usb_ep_session, buf, size, xfer_size);
+    rc = usbHsFsRequestEndpointDataXfer(usb_ep_session, buf, size, xfer_size);
     if (R_FAILED(rc))
     {
-        USBHSFS_LOG_MSG("usbHsEpPostBuffer failed! (0x%08X) (interface %d, endpoint 0x%02X).", rc, usb_if_session->ID, ep_addr);
+        USBHSFS_LOG_MSG("usbHsFsRequestEndpointDataXfer failed! (0x%X) (interface %d, endpoint 0x%02X).", rc, usb_if_session->ID, ep_addr);
 
         /* Attempt to clear this endpoint if it was STALLed. */
         rc_halt = usbHsFsRequestGetEndpointStatus(usb_if_session, usb_ep_session, &status);
@@ -399,11 +480,34 @@ Result usbHsFsRequestPostBuffer(UsbHsClientIfSession *usb_if_session, UsbHsClien
         /* Retry the transfer if needed. */
         if (R_SUCCEEDED(rc_halt) && retry)
         {
-            rc = usbHsEpPostBuffer(usb_ep_session, buf, size, xfer_size);
-            if (R_FAILED(rc)) USBHSFS_LOG_MSG("usbHsEpPostBuffer failed! (0x%08X) (retry) (interface %d, endpoint 0x%02X).", rc, usb_if_session->ID, ep_addr);
+            rc = usbHsFsRequestEndpointDataXfer(usb_ep_session, buf, size, xfer_size);
+            if (R_FAILED(rc)) USBHSFS_LOG_MSG("usbHsFsRequestEndpointDataXfer failed! (0x%X) (retry) (interface %d, endpoint 0x%02X).", rc, usb_if_session->ID, ep_addr);
         }
     }
 
 end:
+    return rc;
+}
+
+static Result __usbHsEpSubmitRequest(UsbHsClientEpSession *usb_ep_session, void *buf, u32 size, u32 timeout_ms, u32 *xfer_size)
+{
+    bool dir = ((usb_ep_session->desc.bEndpointAddress & USB_ENDPOINT_IN) != 0);
+    size_t bufsize = ((size + 0xFFF) & ~0xFFF);
+
+    armDCacheFlush(buf, size);
+
+    const struct {
+        u32 size;
+        u32 timeout_ms;
+    } in = { size, timeout_ms };
+
+    serviceAssumeDomain(&(usb_ep_session->s));
+
+    Result rc = serviceDispatchInOut(&(usb_ep_session->s), dir ? 1 : 0, in, *xfer_size, \
+                                     .buffer_attrs = { SfBufferAttr_HipcMapAlias | (dir ? SfBufferAttr_Out : SfBufferAttr_In) }, \
+                                     .buffers = { { buf, bufsize } });
+
+    if (dir) armDCacheFlush(buf, size);
+
     return rc;
 }
